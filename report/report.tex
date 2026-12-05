@@ -1,0 +1,140 @@
+\documentclass{article}
+
+% Two-page homework report. Preprint mode: no line numbers. The footer text is replaced below.
+\usepackage[preprint]{neurips_2025}
+\makeatletter
+\renewcommand{\@noticestring}{ECE 285: Deep Generative Models. Homework 3 report.}
+\makeatother
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+% Results, from outputs/eval_*.txt and the training log.
+\newcommand{\numTrain}{5{,}179}
+\newcommand{\numEpochs}{300}
+\newcommand{\numSteps}{24{,}000}
+\newcommand{\numEval}{5{,}000}
+\newcommand{\numRealHalf}{2{,}589}
+\newcommand{\dmFID}{0.0409}
+\newcommand{\dmIS}{4.19}
+\newcommand{\realFID}{0.0091}
+\newcommand{\realIS}{4.17}
+\newcommand{\trainTime}{about 33 minutes}
+
+% Include a figure if the file exists, otherwise draw a placeholder box of the same shape.
+% #1 file, #2 width, #3 height as a fraction of the width.
+\newcommand{\figureorbox}[3]{%
+  \IfFileExists{#1}%
+    {\includegraphics[width=#2]{#1}}%
+    {\setlength{\fboxsep}{0pt}\fbox{\parbox[c][#3#2][c]{\dimexpr#2-0.8pt\relax}{\centering\scriptsize\textcolor{red}{missing \texttt{\detokenize{#1}}}}}}%
+}
+
+% Tighter spacing around figures and tables so the report fits on two pages.
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+
+\title{Histopathology Image Generation with Diffusion}
+
+\author{%
+  Cameron Rosenthal \\
+  ECE, UC San Diego \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+For this homework I implemented a denoising diffusion model in PyTorch and trained it to generate histopathology images. The model was trained on the \numTrain{} images in the Histopathology collection of a Kaggle dataset, resized to $64\times64$. The model is a U-Net that learns to predict the noise that was added to an image, and new images are made by starting from random noise and removing it a little at a time. This report covers the hyperparameters, the training loss, the Fréchet Inception Distance (FID) and Inception Score (IS), and example images. The generated images have realistic colors and tissue textures, but they are blurrier than the real images and a few have colors that are too strong. The code is at \url{https://github.com/Supernova1114/ece-285-hw3-img-diffusion}.
+\end{abstract}
+
+\section{Introduction}
+
+A diffusion model has two parts. The forward process takes a real image and adds a small amount of Gaussian noise to it over many steps, until nothing is left but noise. The reverse process is a neural network that learns to undo this one step at a time: given a noisy image and the step number, it predicts the noise that was added. A new image is made by starting from pure random noise and running the network once for every step, removing a little of the predicted noise each time.
+
+\section{Method}
+
+\begin{table}[b]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{minipage}[t]{0.56\linewidth}
+\centering
+\caption{Hyperparameter settings.}
+\label{tab:hyper}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Image size / training images & $64\times64$ RGB / \numTrain{} \\
+Steps $T$ / noise schedule & 1000 / linear $\beta$, $10^{-4}$ to $0.02$ \\
+U-Net channels / parameters & 64, 128, 128, 256 / 17.2M \\
+Blocks / attention / dropout & 2 per level / $16\times16$, mid / 0.1 \\
+Optimizer / learning rate & AdamW / $2\times10^{-4}$, warm-up \\
+Batch / epochs / steps & 64 / \numEpochs{} / \numSteps{} \\
+Grad.\ clipping / EMA decay & 1.0 / 0.999 \\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.42\linewidth}
+\centering
+\caption{FID and IS (pytorch-ignite).}
+\label{tab:scores}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Images & FID $\downarrow$ & IS $\uparrow$ \\
+\midrule
+Real images & \realFID & \realIS \\
+Generated images & \dmFID & \dmIS \\
+\bottomrule
+\end{tabular}
+
+\vspace{3pt}
+\parbox{\linewidth}{\scriptsize\raggedright
+\textbullet\ FID evaluation: \numRealHalf{} vs.\ \numRealHalf{} real images, 5k generated (100 steps) vs.\ 5k real images\\[1pt]
+\textbullet\ IS evaluation: \numRealHalf{} real images, 5k generated images (100 steps)}
+
+\end{minipage}
+\end{table}
+
+\paragraph{Data.} I used the Histopathology collection (\numTrain{} PNG files) from the Kaggle dataset \texttt{rushilprajapati/data-final}. The images are $256\times256$ pictures of tissue. They were resized to $64\times64$ and the pixel values were scaled to $[-1,1]$. The training images were randomly flipped and rotated by multiples of $90^\circ$.
+
+\paragraph{Architecture.} The network is a convolutional U-Net. It shrinks the image from $64\times64$ down to $8\times8$ over four levels using stride-2 convolutions, then grows it back using upsampling followed by convolutions, with skip connections between layers of the same size. Each level has two residual blocks, each made of two $3\times3$ convolutions with group normalization and SiLU activations, and there are self-attention layers at $16\times16$ and at the bottom. The step number is turned into a sinusoidal embedding, passed through a small MLP, and added inside every residual block, so the same network works for every noise level.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[b]{0.43\linewidth}\centering\figureorbox{figures/loss_curve.png}{\linewidth}{0.5}\\{\small(a) Training loss}\end{minipage}\hfill
+\begin{minipage}[b]{0.235\linewidth}\centering\figureorbox{figures/generated_grid.png}{\linewidth}{1.0}\\{\small(b) Generated images}\end{minipage}\hfill
+\begin{minipage}[b]{0.30\linewidth}\centering\figureorbox{figures/progression.png}{\linewidth}{0.75}\\{\small(c) Same noise over training}\end{minipage}
+
+\vspace{4pt}
+\begin{minipage}[b]{0.47\linewidth}\centering\figureorbox{figures/trajectory.png}{\linewidth}{0.28}\\{\small(d) Denoising, from noise (left) to image (right)}\end{minipage}\hfill
+\begin{minipage}[b]{0.47\linewidth}\centering\figureorbox{figures/comparison_grid.png}{\linewidth}{0.25}\\{\small(e) Real (top) and generated (bottom)}\end{minipage}
+\caption{(a) Loss at each step (faint) and its one-epoch moving average (solid). (b) 64 images from the final model, using all 1000 steps. (c) The same eight noise inputs at epochs 0, 10, 50, 100, 200 and 299 (top to bottom). (d) Three images shown every 100 steps while they are generated. (e) Real images above generated ones.}
+\label{fig:results}
+\end{figure}
+
+\paragraph{Loss.} At each training step, every image in the batch is given a random step number, and the amount of random noise that matches that step is added to it. The network then tries to guess the noise that was added, and the loss is the mean squared error between its guess and the real noise.
+
+\paragraph{Sampling.} During training, an exponential moving average (EMA) of the weights is kept, and these averaged weights are used for all generated images because they give smoother results.
+
+\paragraph{Training and evaluation.} \Cref{tab:hyper} lists the hyperparameters. Training ran on one rented NVIDIA RTX 4090 GPU with bfloat16 mixed precision and took \trainTime{} (about 14 steps per second). FID (lower is better) and IS (higher is better) come from pytorch-ignite, which runs the images through a pretrained Inception network. For comparison, half of the real images were also scored against the other half, which is about the best score possible.
+
+\section{Results}
+
+\paragraph{Training curve.} In \cref{fig:results}(a), the loss drops from 1.0 to about 0.04 in the first 6 epochs and then stays almost flat, ending around 0.032. In \cref{fig:results}(c), at epoch 10 the averaged weights are still close to random, so the output is just noise. At epoch 50 the images are noisy with colors that are too strong, by epoch 100 they look like tissue, and after epoch 200 they barely change.
+
+\paragraph{FID and IS.} In \cref{tab:scores}, the model's FID of \dmFID{} is about 4.5 times the real-vs-real value of \realFID, so the generated images are close to the real ones but still noticeably different. Its IS of \dmIS{} is about the same as the real images' \realIS.
+
+\paragraph{Generated images.} \Cref{fig:results}(d) shows how an image forms: it looks like noise for most of the 1000 steps, the colors show up in the last 300 steps, and the fine details only in the last 100. In \cref{fig:results}(b, e), the generated images have the same pink and purple colors as the real ones and show different kinds of tissue. All 64 images are different, so the model did not get stuck making the same few images. Compared with real images, the nuclei are blurrier, a few images are too dark or too saturated, and some are almost flat patches.
+
+\end{document}
